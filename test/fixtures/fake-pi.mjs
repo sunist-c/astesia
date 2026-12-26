@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readdirSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -24,11 +24,26 @@ const toolEvents = [{ type: "tool_execution_start" }, { type: "tool_execution_en
 
 if (process.env.FAKE_PI_RECORD) {
   const dir = process.env.PI_CODING_AGENT_DIR;
+  const root = dirname(dir);
+  const files = readdirSync(dir, { recursive: true }).sort();
   const readJson = (name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
+  const statEntry = (p) => {
+    const s = lstatSync(p);
+    return { mode: s.mode & 0o777, dir: s.isDirectory(), file: s.isFile(), link: s.isSymbolicLink() };
+  };
+  const tree = { ".": statEntry(root) };
+  for (const rel of readdirSync(root, { recursive: true }).sort()) tree[rel] = statEntry(join(root, rel));
+  const skills = {};
+  for (const rel of files) {
+    if (rel.startsWith("skills/") && tree[`agent/${rel}`]?.file) {
+      skills[rel.slice("skills/".length)] = readFileSync(join(dir, rel), "utf8");
+    }
+  }
   writeFileSync(process.env.FAKE_PI_RECORD, JSON.stringify({
     argv: process.argv.slice(2), cwd: process.cwd(), env: process.env,
-    files: readdirSync(dir, { recursive: true }).sort(), mode: statSync(dirname(dir)).mode & 0o777,
+    files, mode: tree["."].mode, tree,
     models: readJson("models.json"), settings: readJson("settings.json"),
+    ...(tree["agent/mcp.json"]?.file ? { mcp: readJson("mcp.json") } : {}), skills,
   }));
 }
 
@@ -86,6 +101,11 @@ const scenarios = {
     process.stderr.write(`apikey-0001${padding}`);
     process.exitCode = 3;
   },
+  "probe-stderr"() {
+    writeSync(2, "probe sk-abc canary-env-0013 12345678 sec-123 sk-abcdefghij tok-canary-0013 tail\n");
+    process.exit(1);
+  },
+  sleep: () => setInterval(() => {}, 1000),
 };
 
 createInterface({ input: process.stdin }).once("line", scenarios[scenario]);

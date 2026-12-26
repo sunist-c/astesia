@@ -40,9 +40,10 @@ async function runCli(
   ];
   prepare?.(paths, args);
 
+  const { ASTESIA_CONFIG_URL: _, ASTESIA_CONFIG_TOKEN: __, ...baseEnv } = process.env;
   const record = scenario === "ok" ? paths.record : undefined;
   const child = spawn(process.execPath, ["src/cli.ts", ...args], {
-    env: { ...process.env, TMPDIR: paths.tmp, FAKE_PI_SCENARIO: scenario, FAKE_PI_RECORD: record },
+    env: { ...baseEnv, TMPDIR: paths.tmp, FAKE_PI_SCENARIO: scenario, FAKE_PI_RECORD: record },
     stdio: ["ignore", "pipe", "pipe"], timeout: 20_000, killSignal: "SIGKILL",
   });
   let stdout = "";
@@ -133,7 +134,7 @@ test("input boundary", async (t) => {
       name: "trace parent missing", exit: 2, match: /trace/i,
       prepare: (p, a) => { p.trace = join(p.root, "missing-dir", "trace.jsonl"); set(a, "--trace", p.trace); },
     },
-    { name: "config missing", exit: 2, match: /failed to read model config/, prepare: (p) => rmSync(p.config) },
+    { name: "config missing", exit: 2, keepsOldTrace: true, match: /failed to read model config/, prepare: (p) => rmSync(p.config) },
     { name: "config invalid JSON", exit: 2, match: /not valid JSON/, prepare: (p) => cfg(p, `{"${secret}":"${API_KEY}"`) },
     { name: "config array", exit: 2, match: /JSON object/, prepare: (p) => cfg(p, [MODEL]) },
     { name: "config missing provider", exit: 2, match: /fields: provider/, prepare: (p) => cfg(p, noProvider) },
