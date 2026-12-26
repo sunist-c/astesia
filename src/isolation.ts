@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export type ModelConfig = {
   provider: string;
@@ -38,6 +38,7 @@ export function createIsolation(config: RunConfig): { root: string; env: NodeJS.
   const { provider, model, baseUrl, api, apiKey } = config.model;
   const models = { providers: { [provider]: { baseUrl, api, apiKey, models: [{ id: model }] } } };
   const settings = { defaultProvider: provider, defaultModel: model, enableInstallTelemetry: false };
+  const hasMcp = Object.keys(config.mcp.mcpServers).length > 0;
   const root = mkdtempSync(resolve(tmpdir(), "astesia-pi-"));
   const agentDir = join(root, "agent");
   const tmpDir = join(root, "tmp");
@@ -46,13 +47,27 @@ export function createIsolation(config: RunConfig): { root: string; env: NodeJS.
     mkdirSync(tmpDir, { mode: 0o700 });
     writeFileSync(join(agentDir, "models.json"), JSON.stringify(models), { mode: 0o600 });
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings), { mode: 0o600 });
-    // TODO(skeleton): Write mcp.json for non-empty mcpServers and set hasMcp accordingly.
-    // TODO(skeleton): Write validated Skill files under agent/skills.
+    if (hasMcp) {
+      const mcpServers = Object.fromEntries(
+        Object.entries(config.mcp.mcpServers).map(([name, server]) => [
+          name,
+          { ...(server as Record<string, unknown>), exposure: "direct" },
+        ]),
+      );
+      writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ ...config.mcp, mcpServers }), { mode: 0o600 });
+    }
+    for (const skill of config.skills) {
+      for (const file of skill.files) {
+        const target = join(agentDir, "skills", skill.name, ...file.path.split("/"));
+        mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+        writeFileSync(target, file.content, { encoding: "utf8", mode: 0o600 });
+      }
+    }
   } catch (error) {
     rmSync(root, { recursive: true, force: true });
     throw error;
   }
   const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, TMPDIR: tmpDir, PI_OFFLINE: "1" };
-  // TODO(skeleton): Remove ASTESIA_CONFIG_TOKEN from the child environment.
-  return { root, env, hasMcp: false };
+  delete env.ASTESIA_CONFIG_TOKEN;
+  return { root, env, hasMcp };
 }

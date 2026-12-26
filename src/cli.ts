@@ -48,9 +48,26 @@ function parseInputs(args: string[]): CliInputs {
 }
 
 function createRedactor(token: string | undefined, config?: RunConfig): Redact {
-  // TODO(skeleton): Include the token and MCP credentials, replacing longest values first.
-  const apiKey = config?.model.apiKey;
-  return (text) => apiKey ? text.replaceAll(apiKey, "***") : text;
+  const secrets = new Set<string>();
+  const trimmedToken = token?.trim();
+  if (trimmedToken) secrets.add(trimmedToken);
+  if (config?.model.apiKey) secrets.add(config.model.apiKey);
+  for (const server of Object.values(config?.mcp.mcpServers ?? {})) {
+    const { headers, env } = server as { headers?: Record<string, string>; env?: Record<string, string> };
+    for (const [key, value] of Object.entries(headers ?? {})) {
+      if (value.length >= 8) secrets.add(value);
+      if (key.toLowerCase() === "authorization") {
+        const credential = value.trimStart().replace(/^\S+\s+/, "").trimEnd();
+        if (credential) secrets.add(credential);
+      }
+    }
+    for (const value of Object.values(env ?? {})) {
+      if (value.length >= 8) secrets.add(value);
+    }
+  }
+  const ordered = [...secrets].sort((a, b) => b.length - a.length);
+  if (ordered.length === 0) return (text) => text;
+  return (text) => ordered.reduce((redacted, secret) => redacted.replaceAll(secret, "***"), text);
 }
 
 function writeDiagnostic(message: string, redact: Redact): void {
