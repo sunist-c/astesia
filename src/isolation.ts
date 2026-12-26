@@ -10,6 +10,17 @@ export type ModelConfig = {
   apiKey: string;
 };
 
+export type SkillFile = { path: string; content: string };
+export type SkillEntry = { name: string; files: SkillFile[] };
+export type McpConfig = { mcpServers: Record<string, unknown> };
+export type RunConfig = { model: ModelConfig; mcp: McpConfig; skills: SkillEntry[] };
+
+export function invalidModelFields(value: unknown): string[] {
+  const fields = ["provider", "model", "baseUrl", "api", "apiKey"] as const;
+  const record = value as Record<string, unknown>;
+  return fields.filter((key) => typeof record?.[key] !== "string" || !record[key]);
+}
+
 export function readModelConfig(path: string): ModelConfig {
   let raw: string;
   try { raw = readFileSync(path, "utf8"); } catch { throw new Error("failed to read model config"); }
@@ -18,15 +29,13 @@ export function readModelConfig(path: string): ModelConfig {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("model config must be a JSON object");
   }
-  const fields = ["provider", "model", "baseUrl", "api", "apiKey"] as const;
-  const record = parsed as Record<string, unknown>;
-  const invalid = fields.filter((key) => typeof record[key] !== "string" || !record[key]);
+  const invalid = invalidModelFields(parsed);
   if (invalid.length > 0) throw new Error(`invalid model config fields: ${invalid.join(", ")}`);
   return parsed as ModelConfig;
 }
 
-export function createIsolation(config: ModelConfig): { root: string; env: NodeJS.ProcessEnv } {
-  const { provider, model, baseUrl, api, apiKey } = config;
+export function createIsolation(config: RunConfig): { root: string; env: NodeJS.ProcessEnv; hasMcp: boolean } {
+  const { provider, model, baseUrl, api, apiKey } = config.model;
   const models = { providers: { [provider]: { baseUrl, api, apiKey, models: [{ id: model }] } } };
   const settings = { defaultProvider: provider, defaultModel: model, enableInstallTelemetry: false };
   const root = mkdtempSync(resolve(tmpdir(), "astesia-pi-"));
@@ -37,9 +46,13 @@ export function createIsolation(config: ModelConfig): { root: string; env: NodeJ
     mkdirSync(tmpDir, { mode: 0o700 });
     writeFileSync(join(agentDir, "models.json"), JSON.stringify(models), { mode: 0o600 });
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify(settings), { mode: 0o600 });
+    // TODO(skeleton): Write mcp.json for non-empty mcpServers and set hasMcp accordingly.
+    // TODO(skeleton): Write validated Skill files under agent/skills.
   } catch (error) {
     rmSync(root, { recursive: true, force: true });
     throw error;
   }
-  return { root, env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, TMPDIR: tmpDir, PI_OFFLINE: "1" } };
+  const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, TMPDIR: tmpDir, PI_OFFLINE: "1" };
+  // TODO(skeleton): Remove ASTESIA_CONFIG_TOKEN from the child environment.
+  return { root, env, hasMcp: false };
 }

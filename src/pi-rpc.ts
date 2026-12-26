@@ -33,7 +33,8 @@ export type RunPiOptions = {
   piPath: string;
   workspace: string;
   env: NodeJS.ProcessEnv;
-  apiKey: string;
+  redact: (text: string) => string;
+  hasMcp: boolean;
   promptText: string;
   traceFd: number;
   signal: AbortSignal;
@@ -71,7 +72,7 @@ export function failureReason(result: PiRunResult): FailureReason | null {
 }
 
 export async function runPi(options: RunPiOptions): Promise<PiRunResult> {
-  const { piPath, workspace, env, apiKey, promptText, traceFd, signal } = options;
+  const { piPath, workspace, env, redact, hasMcp, promptText, traceFd, signal } = options;
   const result: PiRunResult = {
     spawnFailed: false, promptNotStarted: false, detail: null,
     settled: false, aborted: null, retryFailed: false, lastStopReason: null,
@@ -83,7 +84,8 @@ export async function runPi(options: RunPiOptions): Promise<PiRunResult> {
   let traceError: unknown;
 
   const startMs = performance.now();
-  const child = spawn(piPath, PI_ARGS, { cwd: workspace, env, stdio: "pipe" });
+  const args = hasMcp ? [...PI_ARGS, "-e", "builtin:mcp"] : PI_ARGS;
+  const child = spawn(piPath, args, { cwd: workspace, env, stdio: "pipe" });
 
   const terminate = () => {
     if (killTimer) return;
@@ -146,7 +148,7 @@ export async function runPi(options: RunPiOptions): Promise<PiRunResult> {
     child.stdout.on("data", splitLines(handleLine));
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       const tail = result.stderrTail + chunk;
-      result.stderrTail = (apiKey ? tail.replaceAll(apiKey, "***") : tail).slice(-STDERR_TAIL_CHARS);
+      result.stderrTail = redact(tail).slice(-STDERR_TAIL_CHARS);
     });
     child.stdin.on("error", () => {});
     child.on("error", (err) => {

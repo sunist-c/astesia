@@ -1,15 +1,19 @@
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { createIsolation, readModelConfig, type ModelConfig } from "./isolation.ts";
+import { createIsolation, readModelConfig, type RunConfig } from "./isolation.ts";
 import { failureReason, runPi, type PiRunResult } from "./pi-rpc.ts";
+import { fetchRemoteConfig } from "./remote-config.ts";
 
-const USAGE = "usage: node src/cli.ts --workspace <dir> --prompt <file> --trace <file> --model-config <file> [--pi <path>]";
+const USAGE = "usage: node src/cli.ts --workspace <dir> --prompt <file> --trace <file> [--model-config <file>] [--pi <path>]\n" +
+  "Provide either --model-config or the ASTESIA_CONFIG_URL environment variable.";
 
+type Redact = (text: string) => string;
 type CliInputs = {
   workspace: string;
   promptText: string;
-  modelConfigPath: string;
+  modelConfigPath?: string;
+  configUrl: string;
   tracePath: string;
   piPath: string;
 };
@@ -31,65 +35,77 @@ function parseInputs(args: string[]): CliInputs {
   if (!workspaceArg) throw new Error("missing required option --workspace");
   if (!prompt) throw new Error("missing required option --prompt");
   if (!trace) throw new Error("missing required option --trace");
-  if (!modelConfigPath) throw new Error("missing required option --model-config");
+  if (modelConfigPath === "") throw new Error("missing value for --model-config");
   if (pi === "") throw new Error("missing value for --pi");
+  const configUrl = process.env.ASTESIA_CONFIG_URL?.trim() ?? "";
+  if (modelConfigPath && configUrl) throw new Error("--model-config and ASTESIA_CONFIG_URL are mutually exclusive");
+  if (!modelConfigPath && !configUrl) throw new Error("missing --model-config or ASTESIA_CONFIG_URL");
   const workspace = resolve(workspaceArg);
   if (!statSync(workspace).isDirectory()) throw new Error(`workspace is not a directory: ${workspace}`);
   const promptText = readFileSync(prompt, "utf8");
   if (!promptText.trim()) throw new Error(`prompt file is empty: ${prompt}`);
-  return { workspace, promptText, modelConfigPath, tracePath: resolve(trace), piPath: pi ? resolve(pi) : "pi" };
+  return { workspace, promptText, modelConfigPath, configUrl, tracePath: resolve(trace), piPath: pi ? resolve(pi) : "pi" };
 }
 
-function writeDiagnostic(message: string, apiKey?: string): void {
-  const redacted = apiKey ? message.replaceAll(apiKey, "***") : message;
-  const lines = redacted.replace(/\r?\n$/, "").split(/\r?\n/);
+function createRedactor(token: string | undefined, config?: RunConfig): Redact {
+  // TODO(skeleton): Include the token and MCP credentials, replacing longest values first.
+  const apiKey = config?.model.apiKey;
+  return (text) => apiKey ? text.replaceAll(apiKey, "***") : text;
+}
+
+function writeDiagnostic(message: string, redact: Redact): void {
+  const lines = redact(message).replace(/\r?\n$/, "").split(/\r?\n/);
   process.stderr.write(lines.map((line) => `pi-driver: ${line}\n`).join(""));
 }
 
-async function runIsolated({ piPath, workspace, promptText }: CliInputs, config: ModelConfig, traceFd: number) {
-  const { apiKey } = config;
+async function runIsolated(inputs: CliInputs, config: RunConfig, traceFd: number, redact: Redact) {
+  const { piPath, workspace, promptText } = inputs;
   const controller = new AbortController();
   const interrupt = (signal: NodeJS.Signals) => {
     controller.abort(signal);
-    writeDiagnostic(`received ${signal}, stopping pi`, apiKey);
+    writeDiagnostic(`received ${signal}, stopping pi`, redact);
   };
-  const { root, env } = createIsolation(config);
+  const { root, env, hasMcp } = createIsolation(config);
   try {
     process.on("SIGINT", interrupt);
     process.on("SIGTERM", interrupt);
-    return await runPi({ piPath, workspace, env, apiKey, promptText, traceFd, signal: controller.signal });
+    return await runPi({ piPath, workspace, env, hasMcp, redact, promptText, traceFd, signal: controller.signal });
   } finally {
+    rmSync(root, { recursive: true, force: true });
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
-    rmSync(root, { recursive: true, force: true });
   }
 }
 
 async function main(): Promise<0 | 1 | 2> {
+  const token = process.env.ASTESIA_CONFIG_TOKEN?.trim();
+  let redact = createRedactor(token);
   let inputs: CliInputs;
-  let config: ModelConfig;
+  let config: RunConfig;
   let traceFd: number;
   try {
     inputs = parseInputs(process.argv.slice(2));
-    config = readModelConfig(inputs.modelConfigPath);
+    config = inputs.modelConfigPath
+      ? { model: readModelConfig(inputs.modelConfigPath), mcp: { mcpServers: {} }, skills: [] }
+      : await fetchRemoteConfig(inputs.configUrl, token);
+    redact = createRedactor(token, config);
     traceFd = openSync(inputs.tracePath, "w");
   } catch (error) {
-    writeDiagnostic(error instanceof Error ? error.message : String(error));
-    writeDiagnostic(USAGE);
+    writeDiagnostic(error instanceof Error ? error.message : String(error), redact);
+    writeDiagnostic(USAGE, redact);
     return 2;
   }
 
-  const { apiKey } = config;
   let result: PiRunResult;
   try {
     try {
-      result = await runIsolated(inputs, config, traceFd);
+      result = await runIsolated(inputs, config, traceFd, redact);
       fsyncSync(traceFd);
     } finally {
       closeSync(traceFd);
     }
   } catch (error) {
-    writeDiagnostic(error instanceof Error ? error.message : String(error), apiKey);
+    writeDiagnostic(error instanceof Error ? error.message : String(error), redact);
     return 1;
   }
 
@@ -100,8 +116,8 @@ async function main(): Promise<0 | 1 | 2> {
     ok, reason, settled, aborted, piExitCode: exitCode, piSignal: signal, durationMs, tracePath: inputs.tracePath,
   }) + "\n");
   if (!ok) {
-    writeDiagnostic(`run failed: ${reason}${detail ? ": " + detail : ""}`, apiKey);
-    if (stderrTail) writeDiagnostic(`pi stderr (tail):\n${stderrTail}`, apiKey);
+    writeDiagnostic(`run failed: ${reason}${detail ? ": " + detail : ""}`, redact);
+    if (stderrTail) writeDiagnostic(`pi stderr (tail):\n${stderrTail}`, redact);
   }
   return ok ? 0 : 1;
 }
