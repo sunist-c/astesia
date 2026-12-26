@@ -229,7 +229,7 @@ for user in node 1001:1001; do
     check DRIVER-1 "bundled driver is read-only ($user)" drun --user "$user" "$image" sh -exc '
         [ "$(command -v astesia-driver)" = /usr/local/bin/astesia-driver ]
         [ "$(ls -A /opt/astesia)" = "$(printf "package.json\nsrc")" ]
-        [ "$(ls -A /opt/astesia/src)" = "$(printf "cli.ts\nisolation.ts\npi-rpc.ts")" ]
+        [ "$(ls -A /opt/astesia/src)" = "$(printf "cli.ts\nisolation.ts\npi-rpc.ts\nremote-config.ts")" ]
         writable=$(find /opt/astesia /usr/local/bin/astesia-driver -writable)
         [ -z "$writable" ]
     '

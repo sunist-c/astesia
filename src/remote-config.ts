@@ -5,9 +5,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export async function fetchRemoteConfig(url: string, token: string | undefined): Promise<RunConfig> {
-  let parsedUrl: URL;
-  try { parsedUrl = new URL(url); } catch { throw new Error("ASTESIA_CONFIG_URL must be an http(s) URL"); }
-  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") throw new Error("ASTESIA_CONFIG_URL must be an http(s) URL");
+  if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) throw new Error("ASTESIA_CONFIG_URL must be an http(s) URL");
 
   const headers: Record<string, string> = { Accept: "application/json" };
   const trimmedToken = token?.trim();
@@ -20,7 +18,7 @@ export async function fetchRemoteConfig(url: string, token: string | undefined):
       : new Error("failed to fetch remote config");
 
   let response: Response;
-  try { response = await fetch(parsedUrl.href, { method: "GET", headers, signal }); } catch (error) { throw fetchError(error); }
+  try { response = await fetch(url, { headers, signal }); } catch (error) { throw fetchError(error); }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     throw new Error(`failed to fetch remote config: HTTP ${response.status}`);
